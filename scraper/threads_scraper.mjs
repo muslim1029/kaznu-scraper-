@@ -292,6 +292,27 @@ export async function readFollowingFeed(page, { minutes = 25, maxScrolls = 15 } 
   return { loginRequired: false, posts, found: true };
 }
 
+/* ---------------- «Для вас» лентасы ---------------- */
+// Threads мұнда жазылмаған (соның ішінде жалған/жаңа) аккаунттардың тарап жатқан ЖАҢА жазбаларын көрсетеді —
+// іздеу индексін күтпейді. Скрапер аккаунты ҚазҰУ-ға қатысты аккаунттарға жазылған сайын лента ҚазҰУ-ға бейімделеді.
+export async function readForYouFeed(page, { scrolls = 6 } = {}) {
+  await page.goto(`${baseUrl()}/`, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+  await page.waitForSelector('a[href*="/post/"], input[type="password"]', { timeout: 20000 }).catch(() => {});
+  if (await isLoginWall(page)) return { loginRequired: true, posts: [] };
+  const seen = new Map();
+  for (let i = 0; i <= scrolls; i++) {
+    for (const r of await page.evaluate(extractPostsInPage)) if (!seen.has(r.code)) seen.set(r.code, r);
+    if (i < scrolls) { await page.mouse.wheel(0, 3000); await sleep(jitter(1200, 2000)); }
+  }
+  const raw = [...seen.values()];
+  const posts = raw.map((r) => ({
+    id: "web:" + r.code, username: r.username, text: cleanText(r.rawText, r.username), timestamp: r.timestamp,
+    permalink: `https://www.threads.com/@${r.username}/post/${r.code}`, query: "Для вас",
+  })).filter((p) => p.text && feedRelevant(p.text + " " + p.username));
+  console.log(`  «Для вас»: ${raw.length} жазба оқылды; ҚазҰУ-ға қатысты: ${posts.length}`);
+  return { loginRequired: false, posts };
+}
+
 /* ---------------- негізгі ---------------- */
 async function postIngest(body) {
   const url = process.env.INGEST_URL, key = process.env.INGEST_KEY;
@@ -323,6 +344,12 @@ export async function main() {
       if (res.loginRequired) { status = "login_required"; message = "login wall on feed"; }
       for (const p of res.posts) all.set(p.id, p);
       await sleep(jitter(2000, 4000));
+      if (status === "ok" && process.env.FORYOU !== "0") {
+        const fy = await readForYouFeed(page);
+        if (fy.loginRequired) { status = "login_required"; message = "login wall on home"; }
+        for (const p of fy.posts) if (!all.has(p.id)) all.set(p.id, p);
+        await sleep(jitter(2000, 4000));
+      }
     }
     // Лента әр іске қосылғанда оқылады, ал іздеу — шамамен әр 6 минутта бір рет (аккаунтқа жүктеме аз болсын)
     const every = Number(process.env.SEARCH_EVERY_MIN || 6);
