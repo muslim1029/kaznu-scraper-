@@ -129,6 +129,13 @@ async function isLoginWall(page) {
   });
 }
 
+/** Бетте «Войти / Log in» батырмасы тұр ма — яғни сессия бітіп, аккаунттан шығып кеткен бе */
+async function isLoggedOut(page) {
+  return page.evaluate(() => [...document.querySelectorAll('a, [role="button"], [role="link"], button')]
+    .some((el) => /^\s*(войти|log in|кіру|login)\s*$/i.test(el.innerText || "") && el.offsetParent !== null))
+    .catch(() => false);
+}
+
 // Кирилл әріптері үшін \w жарамайды — сондықтан \S* (бос орыннан басқа кез келген таңба)
 const RECENT_RE = /^\s*(recent|latest|недавн\S*|последн\S*|новые|свеж\S*|соңғы\S*|жаңа\S*)\s*$/iu;
 
@@ -347,6 +354,11 @@ export async function main() {
       if (status === "ok" && process.env.FORYOU !== "0") {
         const fy = await readForYouFeed(page);
         if (fy.loginRequired) { status = "login_required"; message = "login wall on home"; }
+        else if (await isLoggedOut(page)) {
+          // Іздеу әлі жұмыс істеуі мүмкін, бірақ лента жоқ — cookies-ті жаңарту керек екенін ботқа айтамыз
+          console.log("  ⚠️ Бетте «Войти» батырмасы бар — скрапер аккаунтынан шығып кеткен (cookies ескірген)");
+          status = "login_required"; message = "logged out: «Войти» on home";
+        }
         for (const p of fy.posts) if (!all.has(p.id)) all.set(p.id, p);
         await sleep(jitter(2000, 4000));
       }
@@ -355,7 +367,7 @@ export async function main() {
     const every = Number(process.env.SEARCH_EVERY_MIN || 6);
     const doSearch = process.env.FEED === "0" || !every || Math.floor(Date.now() / 60000) % every < Math.ceil(every / 2);
     if (!doSearch) console.log("Іздеу бұл жолы өткізілді (тек лента оқылды)");
-    for (const q of status === "ok" && doSearch ? queries : []) {
+    for (const q of (status === "ok" || /logged out/.test(message)) && doSearch ? queries : []) {
       const res = await searchQuery(page, q);
       if (res.loginRequired) { status = "login_required"; message = `login wall on "${q}"`; break; }
       for (const p of res.posts) if (!all.has(p.id)) all.set(p.id, p);
