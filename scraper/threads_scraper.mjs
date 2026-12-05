@@ -374,7 +374,7 @@ export async function main() {
       console.log(`«${q}»: ${res.posts.length} жазба`);       // мәтін мен никтер жария логқа жазылмайды
       await sleep(jitter(3000, 7000));
     }
-    if (status === "ok" && all.size === 0) message = "no posts found (page layout may have changed)";
+    if (status === "ok" && all.size === 0 && doSearch) message = "no posts found (page layout may have changed)";
   } catch (e) {
     status = "error"; message = String(e && e.message || e).slice(0, 300);
     console.log("Қате:", message);
