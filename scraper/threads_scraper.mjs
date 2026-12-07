@@ -320,6 +320,51 @@ export async function readForYouFeed(page, { scrolls = 6 } = {}) {
   return { loginRequired: false, posts };
 }
 
+/* ---------------- Автоматты жазылу ---------------- */
+// Бот (Cloudflare) ҚазҰУ туралы жазған авторларды кезекке қояды; скрапер аккаунты оларға жазылады —
+// сонда олардың келесі жазбалары «Подписки» лентасында бірден көрінеді.
+const FOLLOW_BTN_RE = /^\s*(подписаться|подписаться в ответ|follow|follow back|жазылу)\s*$/iu;
+const FOLLOWING_BTN_RE = /^\s*(вы подписаны|отписаться|following|unfollow|запрос отправлен|requested|жазылдыңыз)\s*$/iu;
+
+async function followState(page, mark = false) {
+  return page.evaluate(([f, g, mark]) => {
+    const F = new RegExp(f, "iu"), G = new RegExp(g, "iu");
+    const vis = [...document.querySelectorAll('[role="button"], button')].filter((el) => el.offsetParent !== null);
+    for (const el of vis) {                       // профиль басындағы батырма — DOM-да бірінші
+      const t = (el.innerText || "").trim();
+      if (G.test(t)) return "following";
+      if (F.test(t)) { if (mark) el.setAttribute("data-kw-follow", "1"); return "follow"; }
+    }
+    return "none";
+  }, [FOLLOW_BTN_RE.source, FOLLOWING_BTN_RE.source, mark]).catch(() => "none");
+}
+
+export async function followUser(page, user) {
+  if (!/^[a-z0-9._]{1,30}$/i.test(user)) return "failed";
+  await page.goto(`${baseUrl()}/@${user}`, { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+  await page.waitForSelector('[role="button"], button', { timeout: 15000 }).catch(() => {});
+  await sleep(jitter(1500, 2500));
+  if (await isLoginWall(page)) return "failed";
+  const st = await followState(page, true);
+  if (st === "following") return "already";
+  if (st !== "follow") return "failed";
+  try { await page.locator('[data-kw-follow="1"]').first().click({ timeout: 5000 }); } catch (_) { return "failed"; }
+  await sleep(jitter(2000, 3500));
+  return (await followState(page)) === "following" ? "followed" : "failed";
+}
+
+export async function followUsers(page, users) {
+  const rep = { followed: [], already: [], follow_failed: [] };
+  for (const u of users.slice(0, 5)) {
+    const r = await followUser(page, u);
+    (r === "followed" ? rep.followed : r === "already" ? rep.already : rep.follow_failed).push(u);
+    await sleep(jitter(5000, 10000));
+  }
+  // никтер жария логқа жазылмайды — тек сандар
+  console.log(`Жазылу: ${rep.followed.length} жаңа, ${rep.already.length} бұрыннан, ${rep.follow_failed.length} сәтсіз`);
+  return rep;
+}
+
 /* ---------------- негізгі ---------------- */
 async function postIngest(body) {
   const url = process.env.INGEST_URL, key = process.env.INGEST_KEY;
@@ -328,8 +373,9 @@ async function postIngest(body) {
     method: "POST", headers: { "content-type": "application/json", "X-Ingest-Key": key }, body: JSON.stringify(body),
   });
   const t = await r.text();
-  console.log(`Ботқа жіберілді: HTTP ${r.status} ${t.slice(0, 120)}`);
+  console.log(`Ботқа жіберілді: HTTP ${r.status} ${t.slice(0, 120).replace(/"follow":\[[^\]]*\]/, '"follow":[…]')}`);
   if (r.status === 403) throw new Error("INGEST_KEY қате (403). /setup бетіндегі кілтті қайта көшіріңіз.");
+  try { return JSON.parse(t); } catch (_) { return null; }
 }
 
 export async function main() {
@@ -344,7 +390,7 @@ export async function main() {
   if (cookies.length) await context.addCookies(cookies);
   const page = await context.newPage();
   const all = new Map();
-  let status = "ok", message = "";
+  let status = "ok", message = "", ingested = false;
   try {
     if (process.env.FEED !== "0") {                 // алдымен ең жылдам жол — «Подписки» лентасы
       const res = await readFollowingFeed(page);
@@ -375,13 +421,20 @@ export async function main() {
       await sleep(jitter(3000, 7000));
     }
     if (status === "ok" && all.size === 0 && doSearch) message = "no posts found (page layout may have changed)";
+    const resp = await postIngest({ status, message, posts: [...all.values()] });
+    ingested = true;
+    const toFollow = resp && Array.isArray(resp.follow) ? resp.follow : [];
+    if (status === "ok" && toFollow.length && process.env.FOLLOW !== "0") {
+      const rep = await followUsers(page, toFollow);
+      await postIngest({ status, follow_only: true, ...rep });
+    }
   } catch (e) {
     status = "error"; message = String(e && e.message || e).slice(0, 300);
     console.log("Қате:", message);
   } finally {
     await browser.close();
   }
-  await postIngest({ status, message, posts: [...all.values()] });
+  if (!ingested) await postIngest({ status, message, posts: [...all.values()] });
   if (status === "login_required") console.log("❌ Аккаунтқа кіру керек: THREADS_COOKIES жаңартыңыз");
   return { status, count: all.size };
 }
